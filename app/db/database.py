@@ -32,6 +32,7 @@ substitute for real MongoDB's atomicity guarantees at production scale.
 """
 
 import asyncio
+import certifi
 from typing import Any, Dict, List, Optional
 
 from app.core.config import get_settings
@@ -149,7 +150,10 @@ def _get_motor_db():
     from motor.motor_asyncio import AsyncIOMotorClient  # imported lazily
 
     settings = get_settings()
-    _motor_client = AsyncIOMotorClient(settings.MONGODB_URI)
+    _motor_client = AsyncIOMotorClient(
+        settings.MONGODB_URI,
+        tlsCAFile=certifi.where()
+    )
     _motor_db = _motor_client[settings.DATABASE_NAME]
     logger.info("Connected to MongoDB database '%s'", settings.DATABASE_NAME)
     return _motor_db

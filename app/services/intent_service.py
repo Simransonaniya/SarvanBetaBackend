@@ -11,10 +11,9 @@ Design goal: match the user's PROBLEM DESCRIPTION, not just the exact
 service name. Someone who types "ghar bahut garam ho gaya hai" should
 still map to AC_SERVICE, even though they never wrote "AC".
 
-Swap-in point for later: replace `classify()`'s body with a call to
-`app/ai/llm.py` (few-shot prompt asking the LLM to pick an intent) once
-you have enough real conversations to validate accuracy against. Keep the
-function signature the same so nothing else needs to change.
+classify() runs first (fast, deterministic, two-pass: exact match then
+fuzzy match for typos). If it can't classify anything (GENERAL_QUERY/
+UNKNOWN), chat_service falls back to classify_with_llm() as a last resort.
 
 Rules are checked top-to-bottom; the FIRST match wins. More specific
 phrases are placed before broader/more generic ones on purpose, so a
@@ -33,7 +32,7 @@ _RULES: List[Tuple[List[str], TopLevelIntent, Optional[ServiceCategory]]] = [
     (
         [
             "ac ", "ac me", "ac ki", "cooling nahi", "air conditioner",
-            "room thanda nahi", "garmi lag rahi", "garam ho gaya", "bahut garmi",  
+            "room thanda nahi", "garmi lag rahi", "garam ho gaya", "bahut garmi",
             "ac se paani tapak", "ac awaaz kar raha", "ac chal nahi raha",
         ],
         TopLevelIntent.HOME_REPAIR, ServiceCategory.AC_SERVICE,
@@ -190,6 +189,109 @@ class IntentResult:
     matched_rule_keywords: Optional[List[str]] = None
 
 
+def classify(message: str) -> IntentResult:
+    """
+    Two-pass rule-based classification:
+    1. Exact substring match (case-insensitive) against _RULES, top to
+       bottom - first match wins. High confidence since it's a direct hit.
+    2. If no exact match, fuzzy match: for EVERY keyword phrase, EVERY
+       word in that phrase must find a match in the message before the
+       phrase counts as matched at all.
+         - Short words (<=3 chars, like "ac", "ro", "se") must match
+           EXACTLY - they're too short for reliable fuzzy comparison.
+         - Longer words may match fuzzily (typo tolerance, e.g.
+           "cooling" ~ "cooling", "nahi" ~ "nai").
+       This whole-phrase requirement matters: matching on just one shared
+       word is NOT enough. Two real bugs were caused by single-word
+       matching before this was tightened:
+         - "bahut garmi" matched an unrelated message just because it
+           contained the generic word "bahut" ("very"), even though
+           "garmi" (heat) was never mentioned.
+         - "ro se ajeeb" matched via "ajeeb" alone once the short words
+           "ro"/"se" were being skipped instead of required.
+    3. If neither finds anything, return GENERAL_QUERY (or UNKNOWN for
+       very short messages) - chat_service can then try
+       classify_with_llm() as a last resort.
+    """
+    lowered = message.lower()
+
+    # Pass 1: exact substring match
+    for keywords, intent, category in _RULES:
+        matched = [kw for kw in keywords if kw in lowered]
+        if matched:
+            return IntentResult(
+                intent=intent,
+                category=category,
+                confidence=0.85,
+                matched_rule_keywords=matched,
+            )
+
+    # Pass 2: fuzzy match - whole-phrase, short words exact-only
+    all_message_words = lowered.split()
+    long_message_words = [w for w in all_message_words if len(w) > 3]
+    best_ratio = 0.0
+    best_match: Optional[Tuple[List[str], TopLevelIntent, Optional[ServiceCategory], str]] = None
+
+    for keywords, intent, category in _RULES:
+        for keyword in keywords:
+            keyword_words = keyword.split()
+            if not keyword_words:
+                continue
+
+            phrase_ratios = []
+            phrase_fully_matched = True
+
+            for keyword_word in keyword_words:
+                if len(keyword_word) <= 3:
+                    if keyword_word in all_message_words:
+                        phrase_ratios.append(1.0)
+                    else:
+                        phrase_fully_matched = False
+                        break
+                else:
+                    best_word_ratio = 0.0
+                    for message_word in long_message_words:
+                        ratio = difflib.SequenceMatcher(None, keyword_word, message_word).ratio()
+                        best_word_ratio = max(best_word_ratio, ratio)
+                    if best_word_ratio < 0.8:
+                        phrase_fully_matched = False
+                        break
+                    phrase_ratios.append(best_word_ratio)
+
+            if phrase_fully_matched and phrase_ratios:
+                avg_ratio = sum(phrase_ratios) / len(phrase_ratios)
+                if avg_ratio > best_ratio:
+                    best_ratio = avg_ratio
+                    best_match = (keywords, intent, category, keyword)
+
+    if best_match:
+        _, intent, category, matched_keyword = best_match
+        return IntentResult(
+            intent=intent,
+            category=category,
+            confidence=0.55,
+            matched_rule_keywords=[f"fuzzy:{matched_keyword}"],
+        )
+
+    # Pass 3: nothing matched at all. Very short messages (like "??" or a
+    # stray tap) are UNKNOWN rather than GENERAL_QUERY - there's not
+    # enough content to even attempt a general answer.
+    if len(message.strip()) <= 3:
+        return IntentResult(
+            intent=TopLevelIntent.UNKNOWN,
+            category=None,
+            confidence=0.2,
+            matched_rule_keywords=None,
+        )
+
+    return IntentResult(
+        intent=TopLevelIntent.GENERAL_QUERY,
+        category=None,
+        confidence=0.3,
+        matched_rule_keywords=None,
+    )
+
+
 async def classify_with_llm(message: str) -> Optional["IntentResult"]:
     """
     Last-resort classifier for messages that neither exact nor fuzzy
@@ -209,7 +311,11 @@ async def classify_with_llm(message: str) -> Optional["IntentResult"]:
     prompt = (
         "Classify the user's message into exactly one intent and, if applicable, one category.\n"
         f"Allowed intents: {allowed_intents}\n"
-        f"Allowed categories (or NONE): {allowed_categories}\n"
+        f"Allowed categories (or NONE): {allowed_categories}\n\n"
+        "IMPORTANT: only choose HUMAN_SUPPORT if the user is explicitly asking to "
+        "speak with a person, agent, or customer support. Do NOT choose HUMAN_SUPPORT "
+        "for emotional, personal, or off-topic messages that don't relate to any "
+        "service above - use GENERAL_QUERY for those instead.\n\n"
         f"User message: {message}\n"
         "Respond with EXACTLY two lines, nothing else:\n"
         "INTENT: <one allowed intent>\n"

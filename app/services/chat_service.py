@@ -47,13 +47,16 @@ from app.services import (
     agriculture_service,
     clarification_service,
     context_service,
+    daily_assistance_service,
     healthcare_service,
     home_repair_service,
+    human_support_service,
     intent_service,
     pooja_service,
     rag_service,
     recommendation_service,
     safety_service,
+    skincare_service,
 )
 
 from app.services.provider_service import ProviderService
@@ -101,6 +104,14 @@ class ChatService:
         intent = intent_result.intent
         category = intent_result.category
         confidence = intent_result.confidence
+
+        # Frustration override - even if intent detection didn't catch it,
+        # frustration language should escalate to human support.
+        if human_support_service.has_frustration_signal(request.message):
+            intent = TopLevelIntent.HUMAN_SUPPORT
+            category = None
+            confidence = max(confidence, 0.8)
+
         # If the safety layer detected a medication request, force-align the category.
         if safety_result.escalation_type == EscalationType.MEDICATION_REQUEST:
             intent = TopLevelIntent.HEALTHCARE
@@ -120,12 +131,24 @@ class ChatService:
         category = context_adjustment.category
         confidence = context_adjustment.confidence
 
-        # 5. Clarification check
+        # 5. Clarification check - capped by how many times we've already
+        # asked in a row for this conversation, to avoid an endless loop.
+        existing_conversation = await self.conversation_repository.get(conversation_id)
+        prior_clarification_count = (
+            existing_conversation.clarification_count if existing_conversation else 0
+        )
         clarification = clarification_service.check_clarification_needed(
-            intent=intent, category=category, confidence=confidence, context=context
+            intent=intent,
+            category=category,
+            confidence=confidence,
+            context=context,
+            prior_clarification_count=prior_clarification_count,
+        )
+        new_clarification_count = (
+            prior_clarification_count + 1 if clarification.needs_clarification else 0
         )
 
-        # 5. Generate the natural-language message
+        # 6. Generate the natural-language message
         message_text = await self._generate_message(
             intent=intent,
             category=category,
@@ -135,16 +158,16 @@ class ChatService:
             clarification=clarification,
         )
 
-        # 6. Self-help (only for home repair, and only if no hazard was flagged)
+        # 7. Self-help (only for home repair, and only if no hazard was flagged)
         self_help = SelfHelpOut()
         if intent == TopLevelIntent.HOME_REPAIR and not safety_result.is_warning:
             steps = home_repair_service.get_self_help(category)
             self_help = SelfHelpOut(available=bool(steps), steps=steps)
 
-        # 7. Service recommendations
+        # 8. Service recommendations
         recommendations = recommendation_service.build_recommendation(category)
 
-        # 8. Provider discovery (only if we have a category AND user shared location)
+        # 9. Provider discovery (only if we have a category AND user shared location)
         nearby_providers = []
         if category and request.location and not clarification.needs_clarification:
             ranked = await self.provider_service.find_nearby(
@@ -167,8 +190,8 @@ class ChatService:
                 for r in ranked[:5]
             ]
 
-        # 9. Booking handoff payload (only when the user is explicitly in a booking intent
-        #    and we have enough info - otherwise leave None and let the frontend collect it)
+        # 10. Booking handoff payload (only when the user is explicitly in a booking intent
+        #     and we have enough info - otherwise leave None and let the frontend collect it)
         booking_handoff = None
         if intent == TopLevelIntent.BOOKING and category:
             booking_handoff = BookingHandoffOut(
@@ -179,7 +202,7 @@ class ChatService:
                 preferred_time=context.get("preferred_time"),
             )
 
-        # 10. Structured response assembly
+        # 11. Structured response assembly
         response = ChatResponse(
             conversation_id=conversation_id,
             message=message_text,
@@ -199,9 +222,15 @@ class ChatService:
             ),
             booking_handoff=booking_handoff,
             escalation=EscalationOut(
-                required=safety_result.escalation_required,
-                type=safety_result.escalation_type if safety_result.escalation_required else None,
-                message=safety_result.escalation_message,
+                required=safety_result.escalation_required or (intent == TopLevelIntent.HUMAN_SUPPORT),
+                type=(
+                    safety_result.escalation_type if safety_result.escalation_required
+                    else ("human_support_requested" if intent == TopLevelIntent.HUMAN_SUPPORT else None)
+                ),
+                message=(
+                    safety_result.escalation_message if safety_result.escalation_required
+                    else (message_text if intent == TopLevelIntent.HUMAN_SUPPORT else None)
+                ),
             ),
         )
 
@@ -214,7 +243,6 @@ class ChatService:
                 "context_adjustment": context_adjustment.note,
             }
 
-        # 11. Conversation persistence
         await self.conversation_repository.append_message_and_update(
             conversation_id=conversation_id,
             user_text=request.message,
@@ -223,6 +251,8 @@ class ChatService:
             category=category,
             language=language,
             context=context,
+            user_id=request.user_id,
+            clarification_count=new_clarification_count,
         )
 
         return response
@@ -249,9 +279,23 @@ class ChatService:
             guidance = healthcare_service.get_general_symptom_guidance(user_message)
             return guidance.message
         if intent == TopLevelIntent.AGRICULTURE and category is None:
-            return agriculture_service.get_leaf_spot_guidance().message
+            return agriculture_service.get_agriculture_guidance(user_message).message
         if intent == TopLevelIntent.POOJA:
-            return pooja_service.get_griha_pravesh_guidance().message
+            return pooja_service.get_pooja_guidance(user_message).message
+        if intent == TopLevelIntent.SKINCARE_BEAUTY:
+            return skincare_service.get_skincare_guidance(user_message).message
+        if intent == TopLevelIntent.DAILY_ASSISTANCE:
+            return daily_assistance_service.get_daily_assistance_guidance(category).message
+        if intent == TopLevelIntent.HUMAN_SUPPORT:
+            explicit_request = human_support_service.is_explicit_human_request(user_message)
+            frustrated = human_support_service.has_frustration_signal(user_message)
+            # Only show the "connecting you to an agent" message for genuine
+            # signals - never purely because the LLM fallback guessed this
+            # label for an off-topic/emotional message with no better fit.
+            if explicit_request or frustrated:
+                return human_support_service.get_human_support_response(frustrated).message
+            # Otherwise, fall through to a normal, in-scope response instead
+            # of fabricating a support handoff for something we can't act on.
 
         strategy = ai_router.choose_strategy(intent, user_message)
 

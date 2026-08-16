@@ -131,3 +131,17 @@ class ConversationOut(BaseModel):
     context: Dict[str, Any] = Field(default_factory=dict)
     created_at: str
     updated_at: str
+
+
+class ConversationSummaryOut(BaseModel):
+    conversation_id: str
+    intent: Optional[TopLevelIntent] = None
+    category: Optional[ServiceCategory] = None
+    language: Optional[str] = None
+    last_message_preview: str
+    updated_at: str
+
+
+class RecentConversationsResponse(BaseModel):
+    count: int
+    conversations: List[ConversationSummaryOut]

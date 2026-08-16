@@ -27,11 +27,12 @@ _GAS_FIRE_HAZARD_KEYWORDS = [
 ]
 
 _MEDICAL_EMERGENCY_KEYWORDS = [
-    "saans nahi aa rahi", "chest pain", "seene me dard", "behosh", "unconscious",
+    "saans nahi aa rahi", "saans lena mushkil", "saans phool rahi",
+    "saans nahi le pa raha", "breathing mushkil", "difficulty breathing",
+    "chest pain", "seene me dard", "behosh", "unconscious",
     "bahut khoon", "heavy bleeding", "stroke", "heart attack", "not breathing",
     "seizure", "fits aa rahe",
 ]
-
 _MEDICATION_REQUEST_KEYWORDS = [
     "kaunsi medicine lu", "which medicine should i take", "medicine batao",
     "dosage batao", "kitni tablet lu", "prescribe", "prescription do",

@@ -18,7 +18,6 @@ class MessageRecord(BaseModel):
     text: str
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-
 class ConversationRecord(BaseModel):
     conversation_id: str
     user_id: Optional[str] = None
@@ -27,6 +26,7 @@ class ConversationRecord(BaseModel):
     category: Optional[ServiceCategory] = None
     language: Optional[Language] = None
     context: Dict[str, Any] = Field(default_factory=dict)
+    clarification_count: int = 0
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
