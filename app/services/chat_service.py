@@ -118,8 +118,17 @@ class ChatService:
             category = ServiceCategory.MEDICINE_INFORMATION
 
         # 4. Context understanding - uses screen/selected_service/booking_id/
-        # previous_intent to resolve ambiguity BEFORE clarification runs, so
-        # we don't ask the user something the app already knows (spec section 21).
+        # previous_intent/previous_category to resolve ambiguity BEFORE
+        # clarification runs (spec section 21). previous_intent/category
+        # come from the SERVER'S OWN conversation history, not from
+        # client-supplied context - this way conversation continuity works
+        # correctly even if the frontend never sends it back explicitly.
+        existing_conversation = await self.conversation_repository.get(conversation_id)
+        if existing_conversation and existing_conversation.intent:
+            context.setdefault("previous_intent", existing_conversation.intent)
+        if existing_conversation and existing_conversation.category:
+            context.setdefault("previous_category", existing_conversation.category)
+
         context_adjustment = context_service.apply_context(
             intent=intent,
             category=category,
@@ -133,17 +142,22 @@ class ChatService:
 
         # 5. Clarification check - capped by how many times we've already
         # asked in a row for this conversation, to avoid an endless loop.
-        existing_conversation = await self.conversation_repository.get(conversation_id)
+        # Skipped entirely if context understanding just resolved a pending
+        # clarifying question (e.g. user answered "window" to "split ya
+        # window?") - no point re-asking what was just answered.
         prior_clarification_count = (
             existing_conversation.clarification_count if existing_conversation else 0
         )
-        clarification = clarification_service.check_clarification_needed(
-            intent=intent,
-            category=category,
-            confidence=confidence,
-            context=context,
-            prior_clarification_count=prior_clarification_count,
-        )
+        if context_adjustment.note and "resolved pending answer" in context_adjustment.note:
+            clarification = clarification_service.ClarificationResult(needs_clarification=False)
+        else:
+            clarification = clarification_service.check_clarification_needed(
+                intent=intent,
+                category=category,
+                confidence=confidence,
+                context=context,
+                prior_clarification_count=prior_clarification_count,
+            )
         new_clarification_count = (
             prior_clarification_count + 1 if clarification.needs_clarification else 0
         )
@@ -316,9 +330,10 @@ class ChatService:
             raw_text = await llm_client.generate(prompt, system_prompt=prompts.BASE_SYSTEM_PROMPT)
         except LLMUnavailableError as exc:
             logger.error("LLM unavailable, falling back to safe generic message: %s", exc)
-            return (
-                "I'm having trouble generating a detailed response right now. "
-                "Please try again in a moment, or I can connect you with a professional."
-            )
-
+            fallback_messages = {
+                "english": "I'm having trouble generating a detailed response right now. Please try again in a moment, or I can connect you with a professional.",
+                "hinglish": "Mujhe abhi detailed response generate karne mein dikkat ho rahi hai. Thodi der baad try karein, ya main aapko ek professional se connect kar sakta hoon.",
+                "hindi": "मुझे अभी विस्तृत जवाब देने में परेशानी हो रही है। कृपया थोड़ी देर बाद फिर कोशिश करें, या मैं आपको किसी विशेषज्ञ से जोड़ सकता हूँ।",
+            }
+            return fallback_messages.get(language.value, fallback_messages["hinglish"])
         return clean_llm_text(raw_text)

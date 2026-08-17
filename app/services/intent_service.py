@@ -202,13 +202,7 @@ def classify(message: str) -> IntentResult:
          - Longer words may match fuzzily (typo tolerance, e.g.
            "cooling" ~ "cooling", "nahi" ~ "nai").
        This whole-phrase requirement matters: matching on just one shared
-       word is NOT enough. Two real bugs were caused by single-word
-       matching before this was tightened:
-         - "bahut garmi" matched an unrelated message just because it
-           contained the generic word "bahut" ("very"), even though
-           "garmi" (heat) was never mentioned.
-         - "ro se ajeeb" matched via "ajeeb" alone once the short words
-           "ro"/"se" were being skipped instead of required.
+       word is NOT enough.
     3. If neither finds anything, return GENERAL_QUERY (or UNKNOWN for
        very short messages) - chat_service can then try
        classify_with_llm() as a last resort.
@@ -306,7 +300,9 @@ async def classify_with_llm(message: str) -> Optional["IntentResult"]:
     from app.ai.llm import get_llm_client, LLMUnavailableError
 
     allowed_intents = ", ".join(i.value for i in TopLevelIntent)
-    allowed_categories = ", ".join(c.value for c in ServiceCategory)
+    # UNKNOWN is an internal fallback value, not a real category - don't
+    # even offer it to the LLM as a choice, so it can't pick it literally.
+    allowed_categories = ", ".join(c.value for c in ServiceCategory if c != ServiceCategory.UNKNOWN)
 
     prompt = (
         "Classify the user's message into exactly one intent and, if applicable, one category.\n"
@@ -339,7 +335,9 @@ async def classify_with_llm(message: str) -> Optional["IntentResult"]:
                     intent = i
         elif line.upper().startswith("CATEGORY:"):
             value = line.split(":", 1)[1].strip().upper()
-            if value != "NONE":
+            # Treat both "NONE" and "UNKNOWN" as "no category" - UNKNOWN is
+            # an internal fallback value, never a real answer to accept here.
+            if value not in ("NONE", "UNKNOWN"):
                 for c in ServiceCategory:
                     if c.value == value:
                         category = c

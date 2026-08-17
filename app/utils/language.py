@@ -19,8 +19,6 @@ from app.utils.enums import Language
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 
-# A small, extensible seed list of very common Romanized Hindi words.
-# Add more as you observe real user traffic.
 _HINGLISH_MARKERS = {
     "hai", "hain", "nahi", "nahin", "kya", "kyu", "kyun", "mera", "meri",
     "mere", "aap", "tum", "kaise", "kaha", "kahan", "karo", "kar", "karna",
@@ -54,8 +52,6 @@ def detect_language(text: str, hint: Optional[str] = None) -> Language:
         return Language.ENGLISH
 
     hinglish_hits = sum(1 for w in words if w in _HINGLISH_MARKERS)
-    # If a meaningful fraction of words are known Hinglish markers,
-    # classify as Hinglish rather than English.
     if hinglish_hits >= 1 and (hinglish_hits / max(len(words), 1)) >= 0.15:
         return Language.HINGLISH
     if hinglish_hits >= 2:

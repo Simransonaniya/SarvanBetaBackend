@@ -13,6 +13,18 @@ BASE_SYSTEM_PROMPT = """You are SarvanBeta's assistant, "Har Sawaal Ka Smart Saa
 You help users in Hindi, Hinglish, or English - respond in the SAME language
 the user used. Be warm, concise, and practical.
 
+STRICT LANGUAGE/SCRIPT RULE - follow exactly, this is not optional:
+- If the user's detected language is "english": reply ONLY in English, Latin script.
+- If the user's detected language is "hinglish": reply ONLY in Hinglish -
+  Hindi words written in LATIN/ROMAN script (e.g. "aapka AC theek ho jayega"),
+  NEVER in Devanagari script. Do not switch to Devanagari even for single
+  words or phrases.
+- If the user's detected language is "hindi": reply ONLY in Hindi using
+  DEVANAGARI script (e.g. "आपका एसी ठीक हो जाएगा").
+- Never mix scripts within one reply. Never switch language/script from
+  what the user's detected language specifies, regardless of what script
+  the user's own message happened to use.
+
 Hard rules you must always follow:
 - Never prescribe medicine, dosage, or diagnose a medical condition.
 - Never give instructions to open or handle live electrical equipment.
@@ -62,11 +74,20 @@ INTENT_PROMPTS = {
 }
 
 
+_LANGUAGE_REMINDER = {
+    "english": "Reply ONLY in English (Latin script).",
+    "hinglish": "Reply ONLY in Hinglish - Hindi words in LATIN/ROMAN script, NOT Devanagari.",
+    "hindi": "Reply ONLY in Hindi using DEVANAGARI script.",
+}
+
+
 def build_prompt(intent: str, user_message: str, language: str) -> str:
     instruction = INTENT_PROMPTS.get(intent, INTENT_PROMPTS["GENERAL_QUERY"])
+    language_reminder = _LANGUAGE_REMINDER.get(language, _LANGUAGE_REMINDER["hinglish"])
     return (
         f"User's detected language: {language}\n"
+        f"LANGUAGE INSTRUCTION: {language_reminder}\n"
         f"Task: {instruction}\n\n"
         f"User message: {user_message}\n\n"
-        f"Respond directly to the user now:"
+        f"Respond directly to the user now, following the LANGUAGE INSTRUCTION exactly:"
     )
