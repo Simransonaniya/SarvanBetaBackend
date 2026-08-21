@@ -1,4 +1,4 @@
-"""
+﻿"""
 Intent classification.
 
 This is a keyword/rule-based classifier - explainable, fast (no network
@@ -31,16 +31,17 @@ _RULES: List[Tuple[List[str], TopLevelIntent, Optional[ServiceCategory]]] = [
     # --- HOME REPAIR ---
     (
         [
-            "ac ", "ac me", "ac ki", "cooling nahi", "air conditioner",
+            "ac ", "ac me", "ac ki", "cooling nahi", "air conditioner", "split ac", "window ac",
             "room thanda nahi", "garmi lag rahi", "garam ho gaya", "bahut garmi",
             "ac se paani tapak", "ac awaaz kar raha", "ac chal nahi raha",
+            "à¤à¤¸à¥€", "à¤.à¤¸à¥€.", "à¤à¤¯à¤° à¤•à¤‚à¤¡à¥€à¤¶à¤¨à¤°", "à¤à¤¸à¥€ à¤¸à¤°à¥à¤µà¤¿à¤¸",
         ],
         TopLevelIntent.HOME_REPAIR, ServiceCategory.AC_SERVICE,
     ),
     (
         [
             "fan chal", "fan nahi", "fan kharab", "pankha", "fan slow",
-            "fan awaaz kar raha", "washing machine", "kapde dhone wali machine",
+            "fan awaaz kar raha", "fan", "washing machine", "kapde dhone wali machine",
             "machine spin nahi", "fridge kharab", "fridge thanda nahi",
             "geyser kharab", "geyser garam nahi", "microwave kaam nahi",
         ],
@@ -51,7 +52,8 @@ _RULES: List[Tuple[List[str], TopLevelIntent, Optional[ServiceCategory]]] = [
             "tap leak", "nal se pani", "tap se pani tapak", "pipe fat gaya",
             "pipe leak", "paani nahi aa raha nal", "bathroom me pani bhar",
             "flush kaam nahi kar raha", "drainage block", "sink block",
-            "naali block", "nal kharab",
+            "naali block", "nal kharab", "plumber", "water leakage", "water leak", "leakage",
+            "à¤ªà¥à¤²à¤‚à¤¬à¤°", "à¤¨à¤²", "à¤²à¥€à¤•à¥‡à¤œ",
         ],
         TopLevelIntent.HOME_REPAIR, ServiceCategory.PLUMBER,
     ),
@@ -84,15 +86,26 @@ _RULES: List[Tuple[List[str], TopLevelIntent, Optional[ServiceCategory]]] = [
     (
         [
             "bukhar", "fever", "medicine lu", "kaunsi medicine", "dawai",
-            "sar dard", "khansi ho rahi", "pet dard", "ulti ho rahi",
-            "weakness lag rahi", "badan dard", "gala kharab",
+            "sar dard", "sir dard", "sir me dard", "sar me dard",
+            "khansi ho rahi", "khaansi", "cough",
+            "pet dard", "pet me dard", "stomach pain", "stomach ache",
+            "ulti ho rahi", "ulti aa rahi", "vomiting",
+            "weakness lag rahi", "kamzori lag rahi", "badan dard", "body pain",
+            "gala kharab", "gale me jalan", "gale mein jalan", "throat pain",
+            "sore throat", "jalan ho rahi", "jalan mehsoos",
+            "chakkar aa rahe", "dizziness", "headache", "sir dard ho raha",
+            "dast lag", "loose motion", "diarrhea",
+            "saans lene me dikkat", "saans lene mein dikkat",
+            "saas lene me dikkat", "saas lene mein dikkat",
+            "saans phulna", "breathing difficulty", "difficulty breathing",
+            "shortness of breath", "saans phool rahi",
         ],
         TopLevelIntent.HEALTHCARE, ServiceCategory.MEDICINE_INFORMATION,
     ),
     (
         [
-            "doctor", "clinic", "checkup", "tabiyat kharab",
-            "consult karna hai", "dikhana hai doctor ko",
+            "doctor", "clinic", "checkup", "tabiyat kharab", "tabiyat theek nahi",
+            "tabiyat achi nahi", "consult karna hai", "dikhana hai doctor ko",
         ],
         TopLevelIntent.HEALTHCARE, ServiceCategory.DOCTOR,
     ),
@@ -149,7 +162,10 @@ _RULES: List[Tuple[List[str], TopLevelIntent, Optional[ServiceCategory]]] = [
     ),
 
     # --- DAILY ASSISTANCE ---
-    (["grocery", "kirana", "raashan mangwana"], TopLevelIntent.DAILY_ASSISTANCE, ServiceCategory.GROCERY),
+    (
+        ["grocery", "kirana", "raashan mangwana", "ghar ka saman", "saman mangwana", "samaan", "bartan", "soap", "sabun", "shampoo", "milk", "doodh", "sabzi", "sabji", "vegetables", "fruits", "bread", "egg", "eggs", "anda", "tel", "oil", "ration", "rashon", "rashan"],
+        TopLevelIntent.DAILY_ASSISTANCE, ServiceCategory.GROCERY,
+    ),
     (["delivery", "cheez bhijwani hai"], TopLevelIntent.DAILY_ASSISTANCE, ServiceCategory.DELIVERY),
     (["bill payment", "bill jama", "bijli ka bill jama"], TopLevelIntent.DAILY_ASSISTANCE, ServiceCategory.BILL_PAYMENT),
     (
@@ -245,6 +261,8 @@ def classify(message: str) -> IntentResult:
                 else:
                     best_word_ratio = 0.0
                     for message_word in long_message_words:
+                        if message_word in ("karana", "karna", "krna", "karne", "karani", "karo", "kare"):
+                            continue
                         ratio = difflib.SequenceMatcher(None, keyword_word, message_word).ratio()
                         best_word_ratio = max(best_word_ratio, ratio)
                     if best_word_ratio < 0.8:
@@ -351,3 +369,5 @@ async def classify_with_llm(message: str) -> Optional["IntentResult"]:
         confidence=0.55,
         matched_rule_keywords=["llm_fallback"],
     )
+
+

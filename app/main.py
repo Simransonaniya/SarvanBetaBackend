@@ -27,8 +27,15 @@ logger = get_logger(__name__)
 async def lifespan(app: FastAPI):
     settings = get_settings()
     logger.info("Starting %s (%s environment)", settings.APP_NAME, settings.ENVIRONMENT)
-    await seed_mock_providers()
-    await seed_mock_availability()
+    try:
+        await seed_mock_providers()
+        await seed_mock_availability()
+    except Exception as exc:
+        logger.warning("Database seeding against remote DB failed (%s). Falling back to in-memory store.", exc)
+        from app.db import database
+        database._mongo_failed = True
+        await seed_mock_providers()
+        await seed_mock_availability()
     yield
     await close_database_connection()
     logger.info("Shutdown complete")

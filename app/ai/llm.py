@@ -26,6 +26,13 @@ logger = get_logger(__name__)
 
 class LLMClient:
     async def generate(self, prompt: str, system_prompt: Optional[str] = None) -> str:
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+        return await self.generate_chat(messages)
+
+    async def generate_chat(self, messages: list[dict[str, str]]) -> str:
         raise NotImplementedError
 
 
@@ -34,7 +41,7 @@ class MockLLMClient(LLMClient):
     data, pricing, or medical claims - it just echoes back a template so
     you can verify the pipeline end-to-end without a real model."""
 
-    async def generate(self, prompt: str, system_prompt: Optional[str] = None) -> str:
+    async def generate_chat(self, messages: list[dict[str, str]]) -> str:
         await asyncio.sleep(0)  # keep this genuinely async
         return (
             "[MOCK LLM RESPONSE - set LLM_PROVIDER=huggingface and HF_TOKEN "
@@ -52,46 +59,56 @@ class HuggingFaceLLMClient(LLMClient):
         self.token = settings.HF_TOKEN
         self.timeout = settings.LLM_TIMEOUT_SECONDS
 
-    async def generate(self, prompt: str, system_prompt: Optional[str] = None) -> str:
-        import httpx  # lazy import: only needed when this provider is actually used
+    async def generate_chat(self, messages: list[dict[str, str]]) -> str:
+        import httpx
 
-        # As of 2025, Hugging Face's free hf-inference tier uses an
-        # OpenAI-compatible chat completions format (messages list), not the
-        # old single-string "inputs" payload - that old format now 400s for
-        # most real models. See: https://huggingface.co/docs/inference-providers
-        url = url = "https://router.huggingface.co/v1/chat/completions"
+        url = "https://router.huggingface.co/v1/chat/completions"
         headers = {"Authorization": f"Bearer {self.token}"}
 
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
+        # Fallback candidate models tried in order until one succeeds.
+        # All of these run on HF serverless (free tier) via the /v1 router.
+        candidates = [
+            self.model,
+            "mistralai/Mistral-7B-Instruct-v0.3:together",
+            "meta-llama/Llama-3.2-3B-Instruct:featherless-ai",
+            "HuggingFaceH4/zephyr-7b-beta:together",
+        ]
+        seen = set()
+        model_list = [m for m in candidates if not (m in seen or seen.add(m))]
 
-        payload = {
-            "model": self.model,
-            "messages": messages,
-            "max_tokens": 400,
-            "temperature": 0.3,
-        }
+        last_error = None
+        call_timeout = min(self.timeout, 5)
+        for model_name in model_list:
+            payload = {
+                "model": model_name,
+                "messages": messages,
+                "max_tokens": 400,
+                "temperature": 0.3,
+            }
 
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.post(url, headers=headers, json=payload)
-                if response.status_code >= 400:
-                    logger.error(
-                        "Hugging Face returned %s: %s", response.status_code, response.text
-                    )
-                response.raise_for_status()
-                data = response.json()
-        except Exception as exc:  # noqa: BLE001 - we deliberately want a broad, safe catch here
-            logger.error("Hugging Face LLM call failed: %s", exc)
-            raise LLMUnavailableError(str(exc)) from exc
+            try:
+                async with httpx.AsyncClient(timeout=call_timeout) as client:
+                    response = await client.post(url, headers=headers, json=payload)
+                    if response.status_code >= 400:
+                        logger.warning(
+                            "Hugging Face model %s returned %s: %s",
+                            model_name, response.status_code, response.text,
+                        )
+                        last_error = response.text
+                        continue
+                    response.raise_for_status()
+                    data = response.json()
 
-        try:
-            return data["choices"][0]["message"]["content"].strip()
-        except (KeyError, IndexError, TypeError):
-            logger.warning("Unexpected Hugging Face response shape: %s", data)
-            raise LLMUnavailableError("Unexpected response shape from Hugging Face API")
+                content = data["choices"][0]["message"]["content"].strip()
+                if content:
+                    return content
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Hugging Face call for model %s failed: %s", model_name, exc)
+                last_error = exc
+                break
+
+        raise LLMUnavailableError(str(last_error) if last_error else "HF call failed")
+
 
 
 class LLMUnavailableError(Exception):

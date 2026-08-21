@@ -16,25 +16,28 @@ from app.ai.stt import get_stt_client, STTUnavailableError
 from app.ai.tts import get_tts_client, TTSUnavailableError
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.chat_service import ChatService
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/v1/voice", tags=["voice"])
 
 # In-memory cache of generated audio replies, keyed by a random audio_id.
-# MOCK/dev-simple: not persistent across restarts, no expiry/cleanup yet.
-# Fine for local development and demos; for production, swap this for a
-# short-TTL cache (e.g. Redis) or object storage (e.g. S3) - the interface
-# (store bytes, get bytes by id) stays the same either way.
 _audio_cache: Dict[str, bytes] = {}
 
 
 @router.post("/transcribe")
 async def transcribe_audio(file: UploadFile = File(...)):
+    logger.info("=== /transcribe endpoint HIT === filename=%s content_type=%s", file.filename, file.content_type)
     audio_bytes = await file.read()
+    logger.info("=== /transcribe read %d bytes ===", len(audio_bytes))
     stt_client = get_stt_client()
 
     try:
         text = await stt_client.transcribe(audio_bytes, content_type=file.content_type)
+        logger.info("=== /transcribe SUCCESS: %s ===", text[:100])
     except STTUnavailableError as exc:
+        logger.error("=== /transcribe FAILED: %s ===", exc)
         raise HTTPException(status_code=503, detail=f"Transcription unavailable: {exc}")
 
     return {"text": text}
@@ -52,6 +55,22 @@ async def speak_text(text: str):
     return Response(content=audio_bytes, media_type="audio/wav")
 
 
+import re
+
+
+def _clean_for_speech(text: str) -> str:
+    """
+    Cleans markdown formatting, emojis, bullets, and technical tokens
+    before passing text to the TTS speech synthesis engine for smooth audio.
+    """
+    if not text:
+        return ""
+    cleaned = re.sub(r"[*_~`#]", "", text)
+    cleaned = re.sub(r"^\s*[•\-\+]\s*", "", cleaned, flags=re.MULTILINE)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
 @router.post("/chat", response_model=ChatResponse)
 async def voice_chat(
     file: UploadFile = File(...),
@@ -66,12 +85,16 @@ async def voice_chat(
     4. Return the full ChatResponse JSON, with audio_url pointing to the
        spoken reply - fetch it via GET /api/v1/voice/audio/{audio_id}.
     """
+    logger.info("=== /chat (voice) endpoint HIT === filename=%s content_type=%s", file.filename, file.content_type)
     audio_bytes_in = await file.read()
+    logger.info("=== /chat (voice) read %d bytes ===", len(audio_bytes_in))
     stt_client = get_stt_client()
 
     try:
         transcript = await stt_client.transcribe(audio_bytes_in, content_type=file.content_type)
+        logger.info("=== /chat (voice) transcript: %s ===", transcript[:100])
     except STTUnavailableError as exc:
+        logger.error("=== /chat (voice) STT FAILED: %s ===", exc)
         raise HTTPException(status_code=503, detail=f"Transcription unavailable: {exc}")
 
     chat_request = ChatRequest(
@@ -84,10 +107,10 @@ async def voice_chat(
 
     tts_client = get_tts_client()
     try:
-        audio_bytes_out = await tts_client.synthesize(chat_response.message)
+        speech_text = _clean_for_speech(chat_response.message)
+        audio_bytes_out = await tts_client.synthesize(speech_text)
     except TTSUnavailableError as exc:
-        # Don't fail the whole turn just because speech synthesis failed -
-        # the text answer is still valid and useful on its own.
+        logger.warning("=== /chat (voice) TTS failed, continuing text-only: %s ===", exc)
         audio_bytes_out = b""
 
     audio_url = None
@@ -96,9 +119,9 @@ async def voice_chat(
         _audio_cache[audio_id] = audio_bytes_out
         audio_url = f"/api/v1/voice/audio/{audio_id}"
 
-    # audio_url is attached dynamically - see note below on the schema change.
     response_dict = chat_response.model_dump()
     response_dict["audio_url"] = audio_url
+    response_dict["transcript"] = transcript
     return response_dict
 
 

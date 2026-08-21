@@ -30,5 +30,16 @@ class ConversationRecord(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
+    def get_recent_messages(self, limit: int = 10) -> List[MessageRecord]:
+        """Returns the most recent messages up to the limit for context/LLM sliding window."""
+        if not self.messages:
+            return []
+        return self.messages[-limit:]
+
+    def get_memory_slots(self) -> Dict[str, Any]:
+        """Returns extracted conversational memory slots from context."""
+        return self.context.get("memory_slots", {})
+
     def to_document(self) -> Dict[str, Any]:
         return self.model_dump(mode="json")
+

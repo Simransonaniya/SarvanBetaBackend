@@ -13,6 +13,9 @@ from app.models.conversation import ConversationRecord, MessageRecord
 COLLECTION_NAME = "conversations"
 
 
+from app.utils.enums import Language, ServiceCategory, TopLevelIntent
+
+
 class ConversationRepository:
     def __init__(self):
         self._collection = get_collection(COLLECTION_NAME)
@@ -32,15 +35,32 @@ class ConversationRepository:
         conversation_id: str,
         user_text: str,
         assistant_text: str,
-        intent: Optional[str],
-        category: Optional[str],
-        language: Optional[str],
+        intent: Optional[Any],
+        category: Optional[Any],
+        language: Optional[Any],
         context: Dict[str, Any],
         user_id: Optional[str] = None,
         clarification_count: int = 0,
     ) -> ConversationRecord:
+        if isinstance(intent, str):
+            try:
+                intent = TopLevelIntent(intent)
+            except ValueError:
+                intent = None
+        if isinstance(category, str):
+            try:
+                category = ServiceCategory(category)
+            except ValueError:
+                category = None
+        if isinstance(language, str):
+            try:
+                language = Language(language)
+            except ValueError:
+                language = None
+
         record = await self.get(conversation_id)
         now = datetime.now(timezone.utc)
+
 
         if record is None:
             record = ConversationRecord(conversation_id=conversation_id, user_id=user_id)
@@ -62,7 +82,13 @@ class ConversationRepository:
         record.intent = intent or record.intent
         record.category = category or record.category
         record.language = language or record.language
-        record.context = {**record.context, **context}
+        merged_context = dict(record.context)
+        for k, v in context.items():
+            if k == "memory_slots" and isinstance(v, dict) and isinstance(merged_context.get("memory_slots"), dict):
+                merged_context["memory_slots"] = {**merged_context["memory_slots"], **v}
+            else:
+                merged_context[k] = v
+        record.context = merged_context
         record.clarification_count = clarification_count
         record.updated_at = now
 

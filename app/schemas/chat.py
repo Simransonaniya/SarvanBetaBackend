@@ -6,7 +6,7 @@ predictable.
 
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.utils.enums import EscalationType, ServiceCategory, TopLevelIntent
 
@@ -28,12 +28,28 @@ class ChatRequest(BaseModel):
         default=None, description="Omit to start a new conversation."
     )
     user_id: Optional[str] = None
-    message: str = Field(..., min_length=1, description="Raw user message, any supported language.")
+    message: str = Field(
+        default="", description="Raw user message, any supported language. "
+                                 "May be empty when button_action is set."
+    )
+    button_action: Optional[str] = Field(
+        default=None,
+        description="Set when the user tapped a category button instead of "
+                    "typing free text. One of: HEALTHCARE, HOME_REPAIR, "
+                    "BOOKING, POOJA, AGRICULTURE. Maps directly to that "
+                    "intent, bypassing text-based intent classification.",
+    )
     language: Optional[str] = Field(
         default=None, description="Optional hint: 'hindi' | 'hinglish' | 'english'."
     )
     location: Optional[LocationIn] = None
     context: Optional[ChatContextIn] = None
+
+    @model_validator(mode="after")
+    def _require_message_or_button_action(self) -> "ChatRequest":
+        if not self.message.strip() and not (self.button_action or "").strip():
+            raise ValueError("Either 'message' or 'button_action' must be provided.")
+        return self
 
     model_config = {
         "json_schema_extra": {
@@ -41,6 +57,7 @@ class ChatRequest(BaseModel):
                 "conversation_id": None,
                 "user_id": "user_123",
                 "message": "mere AC me cooling nahi aa rahi",
+                "button_action": None,
                 "language": "hinglish",
                 "location": {"latitude": 23.25, "longitude": 77.40},
                 "context": {"screen": "home", "selected_service": None, "booking_id": None},
@@ -92,6 +109,19 @@ class BookingHandoffOut(BaseModel):
     preferred_time: Optional[str] = None
 
 
+class PricingInfoOut(BaseModel):
+    starting_price: Optional[float] = None
+    inspection_charge: Optional[float] = None
+    pricing_terms: Optional[str] = None
+
+
+class ServiceComparisonOut(BaseModel):
+    service_name: str
+    description: str
+    starting_price: float
+    ideal_for: str
+
+
 class ChatResponse(BaseModel):
     conversation_id: str
     message: str
@@ -103,16 +133,24 @@ class ChatResponse(BaseModel):
     clarifying_questions: List[str] = Field(default_factory=list)
     self_help: SelfHelpOut = Field(default_factory=SelfHelpOut)
     service_recommendations: List[ServiceRecommendationOut] = Field(default_factory=list)
+    service_comparison: List[ServiceComparisonOut] = Field(default_factory=list)
+    pricing_info: Optional[PricingInfoOut] = None
     nearby_providers: List[ProviderCardOut] = Field(default_factory=list)
     safety: SafetyOut = Field(default_factory=SafetyOut)
     booking_handoff: Optional[BookingHandoffOut] = None
     escalation: EscalationOut = Field(default_factory=EscalationOut)
+    quick_replies: List[str] = Field(default_factory=list)
+    suggested_actions: List[Dict[str, Any]] = Field(default_factory=list)
     debug: Optional[Dict[str, Any]] = Field(
         default=None, description="Only populated when ENVIRONMENT != production."
     )
     audio_url: Optional[str] = Field(
         default=None, description="Fetch the spoken reply via GET this path, when available."
     )
+    transcript: Optional[str] = Field(
+        default=None, description="STT transcript of the user's audio (voice/chat only)."
+    )
+
 
 
 class ConversationMessageOut(BaseModel):

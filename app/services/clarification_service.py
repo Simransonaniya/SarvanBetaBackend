@@ -28,6 +28,17 @@ _CATEGORY_QUESTIONS = {
     ],
 }
 
+# Memory slot keys that, once present, mean the corresponding category's
+# clarifying question has already been answered - so it should not be
+# asked again even if it matches on category alone.
+_CATEGORY_ANSWERED_SLOTS = {
+    ServiceCategory.AC_SERVICE: ["appliance_type"],
+    ServiceCategory.AGRI_EXPERT: ["crop"],
+    # Any of these slots being set means the user has already answered the
+    # healthcare follow-up (duration OR yes/no to additional symptoms).
+    ServiceCategory.MEDICINE_INFORMATION: ["symptom_duration", "duration", "additional_symptoms"],
+}
+
 _LOW_CONFIDENCE_THRESHOLD = 0.55
 MAX_CONSECUTIVE_CLARIFICATIONS = 2
 
@@ -46,19 +57,19 @@ def check_clarification_needed(
     prior_clarification_count: int = 0,
 ) -> ClarificationResult:
     context = context or {}
+    memory_slots = context.get("memory_slots", {}) or {}
 
-    # Cap consecutive clarifying questions - if we've already asked this many
-    # times in a row without a clear answer, stop asking and let the rest of
-    # the pipeline proceed with its best-effort guess instead (spec: "ask a
-    # maximum practical number of clarifying questions").
     if prior_clarification_count >= MAX_CONSECUTIVE_CLARIFICATIONS:
         return ClarificationResult(needs_clarification=False)
 
-    # If context already has the answer (e.g. selected_service is set), skip asking again.
     if context.get("selected_service"):
         return ClarificationResult(needs_clarification=False)
 
     if category and category in _CATEGORY_QUESTIONS:
+        answered_slots = _CATEGORY_ANSWERED_SLOTS.get(category, [])
+        already_answered = any(memory_slots.get(slot) for slot in answered_slots)
+        if already_answered:
+            return ClarificationResult(needs_clarification=False)
         return ClarificationResult(
             needs_clarification=True, questions=_CATEGORY_QUESTIONS[category]
         )

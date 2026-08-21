@@ -142,6 +142,9 @@ class InMemoryCollection:
         return len(results)
 
 
+_mongo_failed = False
+
+
 def _get_motor_db():
     global _motor_client, _motor_db
     if _motor_db is not None:
@@ -152,7 +155,8 @@ def _get_motor_db():
     settings = get_settings()
     _motor_client = AsyncIOMotorClient(
         settings.MONGODB_URI,
-        tlsCAFile=certifi.where()
+        tlsCAFile=certifi.where(),
+        serverSelectionTimeoutMS=3000,
     )
     _motor_db = _motor_client[settings.DATABASE_NAME]
     logger.info("Connected to MongoDB database '%s'", settings.DATABASE_NAME)
@@ -161,12 +165,19 @@ def _get_motor_db():
 
 def get_collection(name: str):
     """Return a collection-like object for `name`. Real Mongo collection
-    if MONGODB_URI is configured, otherwise an in-memory mock."""
+    if MONGODB_URI is configured and reachable, otherwise an in-memory mock."""
+    global _mongo_failed
     settings = get_settings()
-    if settings.is_mongo_configured:
-        db = _get_motor_db()
-        return db[name]
+    if settings.is_mongo_configured and not _mongo_failed:
+        try:
+            db = _get_motor_db()
+            return db[name]
+        except Exception as e:
+            logger.warning("MongoDB initialization failed: %s. Falling back to in-memory store.", e)
+            _mongo_failed = True
+            return InMemoryCollection(name)
     return InMemoryCollection(name)
+
 
 
 async def close_database_connection() -> None:

@@ -30,19 +30,48 @@ class HuggingFaceTTSClient(TTSClient):
         settings = get_settings()
         self.model = settings.TTS_MODEL
         self.token = settings.HF_TOKEN
+        self.timeout = 30
 
     async def synthesize(self, text: str) -> bytes:
-        from huggingface_hub import AsyncInferenceClient
+        import httpx
 
-        client = AsyncInferenceClient(token=self.token, provider="auto")
+        url = f"https://router.huggingface.co/hf-inference/models/{self.model}"
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Content-Type": "application/json",
+            "Accept": "audio/wav",
+        }
 
-        try:
-            audio_bytes = await client.text_to_speech(text, model=self.model)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Hugging Face TTS call failed: %s", exc)
-            raise TTSUnavailableError(str(exc)) from exc
+        for attempt in range(3):
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                    response = await client.post(url, headers=headers, json={"inputs": text})
 
-        return audio_bytes
+                if response.status_code == 503:
+                    logger.warning("HF TTS 503 (cold start), attempt %s/3", attempt + 1)
+                    if attempt < 2:
+                        import asyncio
+                        await asyncio.sleep(5)
+                        continue
+                    raise TTSUnavailableError("TTS model still starting up – try again in a moment.")
+
+                if response.status_code >= 400:
+                    logger.error("HF TTS returned %s: %s", response.status_code, response.text)
+                    raise TTSUnavailableError(f"TTS API error {response.status_code}")
+
+                return response.content
+
+            except TTSUnavailableError:
+                raise
+            except Exception as exc:
+                logger.error("HF TTS call failed (attempt %s): %s", attempt + 1, exc)
+                if attempt < 2:
+                    import asyncio
+                    await asyncio.sleep(5)
+                    continue
+                raise TTSUnavailableError(str(exc)) from exc
+
+        raise TTSUnavailableError("TTS failed after all retries")
 
 
 class TTSUnavailableError(Exception):

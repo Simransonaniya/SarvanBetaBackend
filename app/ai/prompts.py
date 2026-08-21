@@ -81,6 +81,61 @@ _LANGUAGE_REMINDER = {
 }
 
 
+from typing import Any, Dict, List, Optional
+
+
+def build_chat_messages(
+    intent: str,
+    user_message: str,
+    language: str,
+    history: Optional[List[Any]] = None,
+    context_block: Optional[str] = None,
+    memory_slots: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, str]]:
+    """
+    Builds an OpenAI-compatible messages payload for multi-turn LLM generation.
+    Incorporates system constraints, memory slots, RAG context, sliding window
+    history, and the current user message.
+    """
+    instruction = INTENT_PROMPTS.get(intent, INTENT_PROMPTS["GENERAL_QUERY"])
+    language_reminder = _LANGUAGE_REMINDER.get(language, _LANGUAGE_REMINDER["hinglish"])
+
+    system_sections = [
+        BASE_SYSTEM_PROMPT.strip(),
+        f"TARGET LANGUAGE: {language}\nLANGUAGE RULE: {language_reminder}",
+        f"CURRENT TASK: {instruction}",
+    ]
+
+    if memory_slots:
+        slot_lines = [f"- {k}: {v}" for k, v in memory_slots.items() if v is not None and v != ""]
+        if slot_lines:
+            system_sections.append(
+                "CONVERSATION MEMORY & KNOWN DETAILS (remember and use these throughout dialogue):\n"
+                + "\n".join(slot_lines)
+            )
+
+    if context_block:
+        system_sections.append(
+            f"REFERENCE KNOWLEDGE (use only if relevant, don't copy verbatim):\n{context_block}"
+        )
+
+    system_content = "\n\n".join(system_sections)
+    messages: List[Dict[str, str]] = [{"role": "system", "content": system_content}]
+
+    # Append historical messages (sliding window)
+    if history:
+        for msg in history:
+            role = getattr(msg, "role", None) or (msg.get("role") if isinstance(msg, dict) else None)
+            text = getattr(msg, "text", None) or (msg.get("text") or msg.get("content") if isinstance(msg, dict) else None)
+            if role in ("user", "assistant") and text:
+                messages.append({"role": role, "content": text})
+
+    # Append current user message
+    messages.append({"role": "user", "content": user_message})
+
+    return messages
+
+
 def build_prompt(intent: str, user_message: str, language: str) -> str:
     instruction = INTENT_PROMPTS.get(intent, INTENT_PROMPTS["GENERAL_QUERY"])
     language_reminder = _LANGUAGE_REMINDER.get(language, _LANGUAGE_REMINDER["hinglish"])

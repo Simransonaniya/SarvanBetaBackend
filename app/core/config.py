@@ -44,15 +44,16 @@ class Settings(BaseSettings):
     HF_TOKEN: str = ""
     PRIMARY_MODEL: str = "Qwen/Qwen2.5-7B-Instruct"
     EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
-    LLM_TIMEOUT_SECONDS: int = 20
+    LLM_TIMEOUT_SECONDS: int = 4
 
     # --- Speech-to-text (voice input) ---
-    STT_PROVIDER: str = "mock"  # huggingface | mock
-    STT_MODEL: str = "openai/whisper-large-v3"
+    STT_PROVIDER: str = "huggingface"  # huggingface | mock
+    STT_MODEL: str = "openai/whisper-small"   # whisper-small: reliable on HF free tier
+    STT_TIMEOUT_SECONDS: int = 60  # audio upload + Whisper inference, with cold-start buffer
 
     # --- Text-to-speech (voice output) ---
-    TTS_PROVIDER: str = "mock"  # huggingface | mock
-    TTS_MODEL: str = "hexgrad/Kokoro-82M"
+    TTS_PROVIDER: str = "huggingface"  # huggingface | mock
+    TTS_MODEL: str = "facebook/mms-tts-eng"
 
     # --- Database ---
     # Leave MONGODB_URI empty during early development: repositories will
