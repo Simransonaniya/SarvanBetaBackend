@@ -1,4 +1,4 @@
-﻿"""
+"""
 Context understanding and conversational memory - pipeline step 4 per the spec.
 Extracts and maintains dialogue memory slots (appliance type, preferred time,
 crop names, locations, healthcare symptoms/duration, previous confirmations)
@@ -23,7 +23,7 @@ _CONFIRMATION_BOOKING_KEYWORDS = [
 ]
 
 _PENDING_ANSWER_KEYWORDS: Dict[ServiceCategory, set] = {
-    ServiceCategory.AC_SERVICE: {"split", "window", "inverter", "central", "split ac", "window ac", "à¤¸à¥à¤ªà¥à¤²à¤¿à¤Ÿ", "à¤µà¤¿à¤‚à¤¡à¥‹", "à¤¸à¥à¤ªà¥à¤²à¤¿à¤Ÿ à¤à¤¸à¥€", "à¤µà¤¿à¤‚à¤¡à¥‹ à¤à¤¸à¥€"},
+    ServiceCategory.AC_SERVICE: {"split", "window", "inverter", "central", "split ac", "window ac", "स्प्लिट", "विंडो", "स्प्लिट एसी", "विंडो एसी"},
     ServiceCategory.APPLIANCE_REPAIR: {"front load", "top load", "semi automatic", "fully automatic", "double door", "single door"},
 }
 
@@ -42,10 +42,10 @@ _APPLIANCE_TYPES = {
     "window ac": "Window AC",
     "split": "Split AC",
     "window": "Window AC",
-    "à¤¸à¥à¤ªà¥à¤²à¤¿à¤Ÿ à¤à¤¸à¥€": "Split AC",
-    "à¤µà¤¿à¤‚à¤¡à¥‹ à¤à¤¸à¥€": "Window AC",
-    "à¤¸à¥à¤ªà¥à¤²à¤¿à¤Ÿ": "Split AC",
-    "à¤µà¤¿à¤‚à¤¡à¥‹": "Window AC",
+    "स्प्लिट एसी": "Split AC",
+    "विंडो एसी": "Window AC",
+    "स्प्लिट": "Split AC",
+    "विंडो": "Window AC",
     "front load": "Front Load Washing Machine",
     "top load": "Top Load Washing Machine",
     "double door": "Double Door Refrigerator",
@@ -277,7 +277,7 @@ def apply_context(
         return ContextAdjustment(
             intent=carried_intent,
             category=carried_category,
-            confidence=confidence,
+            confidence=0.85,
             note=f"context: short follow-up, carried previous_intent={previous_intent}",
             memory_slots=memory_slots,
         )
@@ -420,8 +420,8 @@ def generate_contextual_suggestions(
         ServiceCategory.SOIL_TESTING, ServiceCategory.TRACTOR, ServiceCategory.AGRI_EXPERT
     ):
         quick_replies = [
-            "Soil Health Test (â‚¹299)",
-            "Book Tractor (â‚¹650/hr)",
+            "Soil Health Test (₹299)",
+            "Book Tractor (₹650/hr)",
             "Patte Par Daag Remedy",
             "Talk to Agri Expert",
         ]
@@ -433,7 +433,7 @@ def generate_contextual_suggestions(
         ServiceCategory.DOCTOR, ServiceCategory.NURSE, ServiceCategory.LAB, ServiceCategory.MEDICINE_INFORMATION
     ):
         quick_replies = [
-            "Consult Doctor (â‚¹349)",
+            "Consult Doctor (₹349)",
             "Book Home Nurse",
             "Home Blood Test",
             "Emergency Helpline 108",
@@ -444,7 +444,7 @@ def generate_contextual_suggestions(
         ]
     elif category == ServiceCategory.AC_SERVICE or intent == TopLevelIntent.HOME_REPAIR:
         quick_replies = [
-            "Book AC Deep Clean (â‚¹499)",
+            "Book AC Deep Clean (₹499)",
             "Check DIY Troubleshooting",
             "Gas Leakage Check",
             "Compare AC Packages",
@@ -484,4 +484,3 @@ def generate_contextual_suggestions(
         ]
 
     return quick_replies, suggested_actions
-

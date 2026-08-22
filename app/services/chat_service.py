@@ -223,10 +223,41 @@ class ChatService:
 
         safety_result = safety_service.check_message_safety(normalized_message)
 
+        # Prepare context and slots from existing conversation early
+        history_window = (
+            existing_conversation.get_recent_messages(limit=10) if existing_conversation else []
+        )
+        context.setdefault("memory_slots", {})
+        if existing_conversation:
+            if existing_conversation.intent:
+                context.setdefault("previous_intent", existing_conversation.intent)
+            if existing_conversation.category:
+                context.setdefault("previous_category", existing_conversation.category)
+            if existing_conversation.context.get("memory_slots"):
+                for k, v in existing_conversation.context["memory_slots"].items():
+                    context["memory_slots"].setdefault(k, v)
+
         intent_result = intent_service.classify(normalized_message)
         intent = intent_result.intent
         category = intent_result.category
         confidence = intent_result.confidence
+        llm_classified = None
+
+        if intent in (TopLevelIntent.GENERAL_QUERY, TopLevelIntent.UNKNOWN) or confidence < 0.85:
+            llm_result = await intent_service.classify_with_llm(
+                normalized_message,
+                history=history_window,
+                memory_slots=context["memory_slots"],
+            )
+            if llm_result is not None:
+                intent = llm_result.intent
+                category = llm_result.category
+                confidence = llm_result.confidence
+                llm_classified = llm_result
+                if llm_result.crop:
+                    context["memory_slots"]["crop"] = llm_result.crop
+                if llm_result.reason:
+                    context["memory_slots"]["agri_sub_intent"] = llm_result.reason
 
         logger.info(
             "text classified | conversation_id=%s | intent=%s | category=%s | confidence=%s",
@@ -242,14 +273,6 @@ class ChatService:
             intent = TopLevelIntent.HEALTHCARE
             category = ServiceCategory.MEDICINE_INFORMATION
 
-        if existing_conversation:
-            if existing_conversation.intent:
-                context.setdefault("previous_intent", existing_conversation.intent)
-            if existing_conversation.category:
-                context.setdefault("previous_category", existing_conversation.category)
-            if existing_conversation.context.get("memory_slots"):
-                context.setdefault("memory_slots", existing_conversation.context["memory_slots"])
-
         context_adjustment = context_service.apply_context(
             intent=intent,
             category=category,
@@ -262,12 +285,18 @@ class ChatService:
         confidence = context_adjustment.confidence
         context["memory_slots"] = context_adjustment.memory_slots
 
-        if intent in (TopLevelIntent.GENERAL_QUERY, TopLevelIntent.UNKNOWN) and not context_adjustment.note:
-            llm_result = await intent_service.classify_with_llm(normalized_message)
-            if llm_result is not None:
-                intent = llm_result.intent
-                category = llm_result.category
-                confidence = llm_result.confidence
+        # Integrate LLM entity mapping back to context adjustment slots
+        if llm_classified:
+            if llm_classified.crop and "crop" not in context_adjustment.memory_slots:
+                context_adjustment.memory_slots["crop"] = llm_classified.crop
+            if llm_classified.reason and "agri_sub_intent" not in context_adjustment.memory_slots:
+                context_adjustment.memory_slots["agri_sub_intent"] = llm_classified.reason
+
+        # If the crop has changed, reset the agriculture sub-intent
+        old_crop = (existing_conversation.context.get("memory_slots") or {}).get("crop") if existing_conversation else None
+        new_crop = context_adjustment.memory_slots.get("crop")
+        if old_crop and new_crop and old_crop.lower() != new_crop.lower():
+            context_adjustment.memory_slots["agri_sub_intent"] = "CROP_INFORMATION"
 
         if "preferred_time" in context_adjustment.memory_slots and "preferred_time" not in context:
             context["preferred_time"] = context_adjustment.memory_slots["preferred_time"]
@@ -297,9 +326,6 @@ class ChatService:
             else 0
         )
 
-        history_window = (
-            existing_conversation.get_recent_messages(limit=10) if existing_conversation else []
-        )
         message_text = await self._generate_message(
             intent=intent,
             category=category,
@@ -406,9 +432,37 @@ class ChatService:
                 "memory_slots": context_adjustment.memory_slots,
             }
 
+        # Determine development debug logging values
+        strategy_used = ai_router.choose_strategy(intent, request.message) if not clarification.needs_clarification else "deterministic"
+        rag_used_log = "YES" if strategy_used == "rag" else "NO"
+        clarification_required_log = "YES" if clarification.needs_clarification else "NO"
+        
+        crop_entity = context_adjustment.memory_slots.get("crop") or "None"
+        extracted_entities = f"crop: {crop_entity}" if crop_entity != "None" else "None"
+        
+        final_route = intent.value if intent else "None"
+        if category:
+            final_route += f" / {category.value}"
+            
+        detected_intent_log = context_adjustment.memory_slots.get("agri_sub_intent") or intent.value
+
         logger.info(
-            "text conversation_state | conversation_id=%s | intent=%s | response=%r",
-            conversation_id, intent, message_text,
+            "\n[DEVELOPMENT DEBUG LOG]\n"
+            "USER MESSAGE: %s\n"
+            "DETECTED INTENT: %s\n"
+            "CONFIDENCE: %s\n"
+            "EXTRACTED ENTITIES: %s\n"
+            "RAG USED: %s\n"
+            "CLARIFICATION REQUIRED: %s\n"
+            "FINAL ROUTE: %s\n"
+            "-----------------------",
+            request.message,
+            detected_intent_log,
+            confidence,
+            extracted_entities,
+            rag_used_log,
+            clarification_required_log,
+            final_route
         )
 
         await self.conversation_repository.append_message_and_update(
@@ -447,12 +501,74 @@ class ChatService:
             # than the raw current message which may be a short follow-up like "Nahi"
             # or "Aaj se" — that would cause wrong symptom matching (e.g. fever vs cough).
             symptom_source = (memory_slots or {}).get("symptom_text") or user_message
-            guidance = healthcare_service.get_general_symptom_guidance(symptom_source)
-            return guidance.message
+            last_shown = (memory_slots or {}).get("guidance_shown_for_symptom")
+
+            if last_shown != symptom_source:
+                guidance = healthcare_service.get_general_symptom_guidance(symptom_source)
+                if memory_slots is not None:
+                    memory_slots["guidance_shown_for_symptom"] = symptom_source
+                return guidance.message
         if intent == TopLevelIntent.AGRICULTURE:
-            return agriculture_service.get_agriculture_guidance(user_message).message
+            sub_intent = (memory_slots or {}).get("agri_sub_intent")
+            crop = (memory_slots or {}).get("crop")
+
+            specific_sub_intents = {
+                "CROP_CULTIVATION", "CROP_PRODUCTION", "CROP_DISEASE",
+                "CROP_PEST", "FERTILIZER", "IRRIGATION", "SOIL_TESTING",
+                "AGRI_EXPERT", "TRACTOR_MACHINERY_BOOKING"
+            }
+
+            if sub_intent in specific_sub_intents:
+                # Bypass early return, let it fall through to RAG/LLM
+                pass
+            else:
+                # For CROP_INFORMATION or AGRICULTURE_GENERAL, check if crop is known
+                if crop:
+                    last_shown_clarification = (memory_slots or {}).get("clarification_shown_for_crop")
+                    if last_shown_clarification != crop:
+                        if memory_slots is not None:
+                            memory_slots["clarification_shown_for_crop"] = crop
+                        lang = getattr(language, "value", str(language)).lower()
+                        if lang == "hindi":
+                            return f"{crop.capitalize()} के बारे में आप खेती (cultivation), खाद (fertilizer), बीमारी (disease) या उत्पादन (production) के बारे में जानना चाहते हैं?"
+                        elif lang == "english":
+                            return f"Regarding {crop.capitalize()}, would you like to know about cultivation, fertilizer, disease, or production?"
+                        else:
+                            return f"{crop.capitalize()} ke baare me aap cultivation, fertilizer, disease ya production ke baare me jaana chahte hain?"
+                else:
+                    topic = agriculture_service._detect_topic(user_message)
+                    last_shown = (memory_slots or {}).get("guidance_shown_for_agri")
+
+                    if topic is not None:
+                        if last_shown != topic:
+                            guidance = agriculture_service.get_agriculture_guidance(user_message)
+                            if memory_slots is not None:
+                                memory_slots["guidance_shown_for_agri"] = topic
+                            return guidance.message
+                    else:
+                        current_crop = "general"
+                        expected_state = f"general_{current_crop}"
+                        if last_shown != expected_state:
+                            guidance = agriculture_service.get_agriculture_guidance(user_message)
+                            if memory_slots is not None:
+                                memory_slots["guidance_shown_for_agri"] = expected_state
+                            return guidance.message
+
         if intent == TopLevelIntent.POOJA:
-            return pooja_service.get_pooja_guidance(user_message).message
+            occasion = pooja_service._detect_occasion(user_message)
+            last_shown = (memory_slots or {}).get("guidance_shown_for_pooja")
+
+            if occasion is not None:
+                if last_shown != occasion:
+                    guidance = pooja_service.get_pooja_guidance(user_message)
+                    if memory_slots is not None:
+                        memory_slots["guidance_shown_for_pooja"] = occasion
+                    return guidance.message
+            elif last_shown is None:
+                guidance = pooja_service.get_pooja_guidance(user_message)
+                if memory_slots is not None:
+                    memory_slots["guidance_shown_for_pooja"] = "general"
+                return guidance.message
         if intent == TopLevelIntent.SKINCARE_BEAUTY:
             return skincare_service.get_skincare_guidance(user_message).message
         if intent == TopLevelIntent.DAILY_ASSISTANCE:

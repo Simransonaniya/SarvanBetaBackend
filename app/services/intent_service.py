@@ -1,4 +1,4 @@
-﻿"""
+"""
 Intent classification.
 
 This is a keyword/rule-based classifier - explainable, fast (no network
@@ -23,7 +23,7 @@ generic rule below it.
 
 import difflib
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from app.utils.enums import ServiceCategory, TopLevelIntent
 
 # Each entry: (keywords, TopLevelIntent, Optional[ServiceCategory])
@@ -34,7 +34,7 @@ _RULES: List[Tuple[List[str], TopLevelIntent, Optional[ServiceCategory]]] = [
             "ac ", "ac me", "ac ki", "cooling nahi", "air conditioner", "split ac", "window ac",
             "room thanda nahi", "garmi lag rahi", "garam ho gaya", "bahut garmi",
             "ac se paani tapak", "ac awaaz kar raha", "ac chal nahi raha",
-            "à¤à¤¸à¥€", "à¤.à¤¸à¥€.", "à¤à¤¯à¤° à¤•à¤‚à¤¡à¥€à¤¶à¤¨à¤°", "à¤à¤¸à¥€ à¤¸à¤°à¥à¤µà¤¿à¤¸",
+            "एसी", "ए.सी.", "एयर कंडीशनर", "एसी सर्विस",
         ],
         TopLevelIntent.HOME_REPAIR, ServiceCategory.AC_SERVICE,
     ),
@@ -53,7 +53,7 @@ _RULES: List[Tuple[List[str], TopLevelIntent, Optional[ServiceCategory]]] = [
             "pipe leak", "paani nahi aa raha nal", "bathroom me pani bhar",
             "flush kaam nahi kar raha", "drainage block", "sink block",
             "naali block", "nal kharab", "plumber", "water leakage", "water leak", "leakage",
-            "à¤ªà¥à¤²à¤‚à¤¬à¤°", "à¤¨à¤²", "à¤²à¥€à¤•à¥‡à¤œ",
+            "प्लंबर", "नल", "लीकेज",
         ],
         TopLevelIntent.HOME_REPAIR, ServiceCategory.PLUMBER,
     ),
@@ -139,13 +139,20 @@ _RULES: List[Tuple[List[str], TopLevelIntent, Optional[ServiceCategory]]] = [
     # --- POOJA ---
     (
         [
+            "samagri", "pooja ka saman", "सामगरी", "सामग्री",
+            "पूजा की सामग्री", "पूजा की सामगरी", "पूजा सामग्री", "पूजा सामगरी",
+            "पूजा की लिस्ट", "पूजा लिस्ट", "सामग्री लिस्ट", "सामगरी लिस्ट"
+        ],
+        TopLevelIntent.POOJA, ServiceCategory.POOJA_SAMAGRI,
+    ),
+    (
+        [
             "pooja", "puja", "griha pravesh", "muhurat", "havan",
             "naya ghar liya", "satyanarayan katha", "mundan karwana",
+            "pandit", "पूजा", "पुजा", "हवन", "गनेज", "गनेज़", "गणेश", "लक्ष्मी", "सत्यनारायण"
         ],
         TopLevelIntent.POOJA, ServiceCategory.PANDIT,
     ),
-    (["samagri", "pooja ka saman"], TopLevelIntent.POOJA, ServiceCategory.POOJA_SAMAGRI),
-    (["pandit"], TopLevelIntent.POOJA, ServiceCategory.PANDIT),
 
     # --- SKINCARE / BEAUTY ---
     (
@@ -203,6 +210,10 @@ class IntentResult:
     category: Optional[ServiceCategory]
     confidence: float
     matched_rule_keywords: Optional[List[str]] = None
+    crop: Optional[str] = None
+    needs_rag: Optional[bool] = None
+    needs_clarification: Optional[bool] = None
+    reason: Optional[str] = None
 
 
 def classify(message: str) -> IntentResult:
@@ -261,7 +272,7 @@ def classify(message: str) -> IntentResult:
                 else:
                     best_word_ratio = 0.0
                     for message_word in long_message_words:
-                        if message_word in ("karana", "karna", "krna", "karne", "karani", "karo", "kare"):
+                        if message_word in ("karana", "karna", "krna", "karne", "karani", "karo", "kare", "rahe", "rahi", "raha", "ho", "hai", "hain", "gaya", "gaye", "gayi", "hue", "hua"):
                             continue
                         ratio = difflib.SequenceMatcher(None, keyword_word, message_word).ratio()
                         best_word_ratio = max(best_word_ratio, ratio)
@@ -304,36 +315,79 @@ def classify(message: str) -> IntentResult:
     )
 
 
-async def classify_with_llm(message: str) -> Optional["IntentResult"]:
+async def classify_with_llm(
+    message: str,
+    history: Optional[List[Any]] = None,
+    memory_slots: Optional[Dict[str, Any]] = None,
+) -> Optional["IntentResult"]:
     """
     Last-resort classifier for messages that neither exact nor fuzzy
     keyword matching could classify. Asks the LLM to pick the closest
-    TopLevelIntent (and category, if applicable) from a strict allowed
-    list, so we never accept an intent/category the LLM invents.
-
-    Returns None (never raises) if the LLM is unavailable, mocked, or
-    returns something we can't confidently parse - callers should treat
-    None as "fall back to the existing rule-based result."
+    intent from the allowed list in JSON format, per user specification.
+    Supports conversation history and slot tracking.
     """
     from app.ai.llm import get_llm_client, LLMUnavailableError
+    import json
 
-    allowed_intents = ", ".join(i.value for i in TopLevelIntent)
-    # UNKNOWN is an internal fallback value, not a real category - don't
-    # even offer it to the LLM as a choice, so it can't pick it literally.
-    allowed_categories = ", ".join(c.value for c in ServiceCategory if c != ServiceCategory.UNKNOWN)
+    history_str = ""
+    if history:
+        for msg in history[-5:]:
+            role = getattr(msg, "role", None) or (msg.get("role") if isinstance(msg, dict) else "")
+            text = getattr(msg, "text", None) or (msg.get("text") or msg.get("content") if isinstance(msg, dict) else "")
+            if role in ("user", "assistant") and text:
+                role_label = "User" if role == "user" else "Assistant"
+                history_str += f"{role_label}: {text}\n"
+
+    slots_str = ""
+    if memory_slots:
+        slots_str = ", ".join(f"{k}={v}" for k, v in memory_slots.items() if v)
 
     prompt = (
-        "Classify the user's message into exactly one intent and, if applicable, one category.\n"
-        f"Allowed intents: {allowed_intents}\n"
-        f"Allowed categories (or NONE): {allowed_categories}\n\n"
-        "IMPORTANT: only choose HUMAN_SUPPORT if the user is explicitly asking to "
-        "speak with a person, agent, or customer support. Do NOT choose HUMAN_SUPPORT "
-        "for emotional, personal, or off-topic messages that don't relate to any "
-        "service above - use GENERAL_QUERY for those instead.\n\n"
-        f"User message: {message}\n"
-        "Respond with EXACTLY two lines, nothing else:\n"
-        "INTENT: <one allowed intent>\n"
-        "CATEGORY: <one allowed category or NONE>"
+        "You are the intent detection and routing engine for Servone24 AI Assistant.\n\n"
+        "Your job is NOT to force every user message into the available Servone24 service categories.\n"
+        "Users can ask ANY type of question. You must first understand the actual meaning and intent of the user's message.\n\n"
+        "Available service intents:\n"
+        "- CROP_INFORMATION (general interest or asking about a crop without a specific topic)\n"
+        "- CROP_CULTIVATION (how to grow, crop farming method, etc.)\n"
+        "- CROP_PRODUCTION (crop yield is low, production decrease, etc.)\n"
+        "- CROP_DISEASE (spots on leaves, yellowing leaves, rot, plant disease, etc.)\n"
+        "- CROP_PEST (insects, bugs, pest infestation, etc.)\n"
+        "- FERTILIZER (fertilizer recommendation, manure, etc.)\n"
+        "- IRRIGATION (watering schedule, irrigation methods, etc.)\n"
+        "- SOIL_TESTING (soil test, soil check, soil health, zameen ki upjaau shakti, etc.)\n"
+        "- AGRI_EXPERT (consult agri expert, talk to expert about farming, expert advice, etc.)\n"
+        "- TRACTOR_MACHINERY_BOOKING (book tractor, tractor hire, farm machinery, etc.)\n"
+        "- AGRICULTURE_GENERAL (any other general farming/agricultural query)\n"
+        "- HOME_REPAIR (AC repair, plumber, electrician, appliance fix, etc.)\n"
+        "- BOOKING (create appointment, book booking, reserve slots, etc.)\n"
+        "- POOJA (pandit booking, puja, muhurat, havan, satyanarayan katha, etc.)\n"
+        "- PARLOUR (salon, parlour service, makeup, facial, haircut, beauty, etc.)\n"
+        "- HEALTHCARE (symptom guidance, medicine info, checkup, blood test, nurse, doctor, etc.)\n"
+        "- OTHER_SUPPORTED_SERVICES (other discovery, nearby providers, list options, etc.)\n"
+        "- GENERAL_QUERY (general conversational talk, greetings, general knowledge e.g. 'Python kya hai', 'What is photosynthesis', etc.)\n\n"
+        "Rules:\n"
+        "1. Extract the crop name (e.g. wheat, soybean, rice) separate from the intent as an entity under 'crop'. If no crop name is explicitly mentioned or cannot be inferred from context, set 'crop' to null.\n"
+        "2. Do NOT classify a message as AGRI_EXPERT only because a crop name is mentioned. For example, 'Wheat' on its own is CROP_INFORMATION.\n"
+        "3. Consider conversation history and memory slots to infer missing context (e.g. if previous message was 'Wheat' and current message is 'Production is low', the crop is 'wheat' and intent is 'CROP_PRODUCTION').\n"
+        "4. Always select the most specific intent matching the message. For general queries or greetings, use GENERAL_QUERY.\n"
+        "5. The response language should match the user's language (Hindi, Hinglish, English, or Mixed).\n"
+    )
+    if history_str:
+        prompt += f"\nConversation History:\n{history_str}"
+    if slots_str:
+        prompt += f"\nCurrent Memory Slots:\n{slots_str}"
+
+    prompt += (
+        f"\nUser Message: \"{message}\"\n\n"
+        "Return structured output as a JSON object, exactly like this format:\n"
+        "{\n"
+        '  "intent": "<one of the available service intents listed above>",\n'
+        '  "confidence": 0.0 to 1.0,\n'
+        '  "crop": "<extracted crop name or null>",\n'
+        '  "needs_rag": true/false,\n'
+        '  "needs_clarification": true/false,\n'
+        '  "reason": "<short reason for your classification and slot extraction>"\n'
+        "}"
     )
 
     llm_client = get_llm_client()
@@ -342,32 +396,82 @@ async def classify_with_llm(message: str) -> Optional["IntentResult"]:
     except LLMUnavailableError:
         return None
 
-    intent = None
-    category = None
-    for line in raw.splitlines():
-        line = line.strip()
-        if line.upper().startswith("INTENT:"):
-            value = line.split(":", 1)[1].strip().upper()
-            for i in TopLevelIntent:
-                if i.value == value:
-                    intent = i
-        elif line.upper().startswith("CATEGORY:"):
-            value = line.split(":", 1)[1].strip().upper()
-            # Treat both "NONE" and "UNKNOWN" as "no category" - UNKNOWN is
-            # an internal fallback value, never a real answer to accept here.
-            if value not in ("NONE", "UNKNOWN"):
-                for c in ServiceCategory:
-                    if c.value == value:
-                        category = c
-
-    if intent is None:
+    try:
+        raw_clean = raw.strip()
+        if "```json" in raw_clean:
+            raw_clean = raw_clean.split("```json", 1)[1].split("```", 1)[0].strip()
+        elif "```" in raw_clean:
+            raw_clean = raw_clean.split("```", 1)[1].split("```", 1)[0].strip()
+        
+        data = json.loads(raw_clean)
+        intent_str = data.get("intent", "").upper().strip()
+        confidence = float(data.get("confidence", 0.55))
+        crop_entity = data.get("crop")
+        if crop_entity:
+            crop_entity = str(crop_entity).lower().strip()
+            if crop_entity == "null" or crop_entity == "none":
+                crop_entity = None
+        else:
+            crop_entity = None
+        needs_rag = bool(data.get("needs_rag", True))
+        needs_clarification = bool(data.get("needs_clarification", False))
+        reason = data.get("reason", "")
+    except Exception as exc:
+        import logging
+        logger = logging.getLogger("app.services.intent_service")
+        logger.warning("Failed to parse LLM intent response JSON: %s. Raw: %r", exc, raw)
         return None
+
+    # Map LLM intents back to system intents/categories
+    intent = TopLevelIntent.GENERAL_QUERY
+    category = None
+
+    agri_intents = {
+        "CROP_INFORMATION", "CROP_CULTIVATION", "CROP_PRODUCTION",
+        "CROP_DISEASE", "CROP_PEST", "FERTILIZER", "IRRIGATION", "AGRICULTURE_GENERAL"
+    }
+
+    if intent_str in agri_intents:
+        intent = TopLevelIntent.AGRICULTURE
+        category = ServiceCategory.AGRI_EXPERT
+    elif intent_str == "SOIL_TESTING":
+        intent = TopLevelIntent.AGRICULTURE
+        category = ServiceCategory.SOIL_TESTING
+    elif intent_str == "AGRI_EXPERT":
+        intent = TopLevelIntent.AGRICULTURE
+        category = ServiceCategory.AGRI_EXPERT
+    elif intent_str == "TRACTOR_MACHINERY_BOOKING":
+        intent = TopLevelIntent.AGRICULTURE
+        category = ServiceCategory.TRACTOR
+    elif intent_str == "HOME_REPAIR":
+        intent = TopLevelIntent.HOME_REPAIR
+        category = None
+    elif intent_str == "BOOKING":
+        intent = TopLevelIntent.BOOKING
+        category = None
+    elif intent_str == "POOJA":
+        intent = TopLevelIntent.POOJA
+        category = ServiceCategory.PANDIT
+    elif intent_str == "PARLOUR":
+        intent = TopLevelIntent.SKINCARE_BEAUTY
+        category = ServiceCategory.SALON
+    elif intent_str == "HEALTHCARE":
+        intent = TopLevelIntent.HEALTHCARE
+        category = None
+    elif intent_str == "OTHER_SUPPORTED_SERVICES":
+        intent = TopLevelIntent.SERVICE_DISCOVERY
+        category = None
+    elif intent_str == "GENERAL_QUERY":
+        intent = TopLevelIntent.GENERAL_QUERY
+        category = None
 
     return IntentResult(
         intent=intent,
         category=category,
-        confidence=0.55,
+        confidence=confidence,
         matched_rule_keywords=["llm_fallback"],
+        crop=crop_entity,
+        needs_rag=needs_rag,
+        needs_clarification=needs_clarification,
+        reason=intent_str
     )
-
-

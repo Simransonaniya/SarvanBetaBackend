@@ -48,7 +48,7 @@ class Settings(BaseSettings):
 
     # --- Speech-to-text (voice input) ---
     STT_PROVIDER: str = "huggingface"  # huggingface | mock
-    STT_MODEL: str = "openai/whisper-small"   # whisper-small: reliable on HF free tier
+    STT_MODEL: str = "openai/whisper-large-v3"
     STT_TIMEOUT_SECONDS: int = 60  # audio upload + Whisper inference, with cold-start buffer
 
     # --- Text-to-speech (voice output) ---
